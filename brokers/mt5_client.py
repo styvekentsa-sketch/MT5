@@ -32,11 +32,11 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Callable, Literal, TypeVar
 
-import MetaTrader5 as mt5
 import pandas as pd
 
 from brokers.base import is_dry_run, set_dry_run  # noqa: F401 - réexporté (compatibilité)
 from brokers.errors import BrokerConnectionError
+from brokers.mt5_proxy import mt5             # appels MT5 dans un processus dédié (voir mt5_proxy)
 from brokers.models import AccountInfo, ClosedDeal, OrderResult, SymbolSpecs, Tick
 from models.schemas import DiagnosticFailure, SymbolDiagnostic
 from config import settings

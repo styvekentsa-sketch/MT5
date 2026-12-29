@@ -353,6 +353,7 @@ class NewsConfig:
     block_minutes_after: int = 15
     calendar_provider: str = "forexfactory"   # forexfactory | simulated
     calendar_file: Path | None = None         # événements du fournisseur simulé (JSON)
+    calendar_csv: Path | None = None          # calendrier CSV maintenu par l'utilisateur (ajouté aux sources)
 
     @property
     def has_any_source(self) -> bool:
@@ -366,6 +367,8 @@ class NewsConfig:
             raise ConfigError("NEWS_CALENDAR_PROVIDER : forexfactory ou simulated")
         if self.calendar_file is not None and not self.calendar_file.exists():
             raise ConfigError(f"NEWS_CALENDAR_FILE introuvable : {self.calendar_file}")
+        if self.calendar_csv is not None and self.calendar_csv.suffix.lower() != ".csv":
+            raise ConfigError(f"NEWS_CALENDAR_CSV doit être un fichier .csv : {self.calendar_csv}")
         if self.refresh_interval_seconds < 30:
             raise ConfigError("NEWS_REFRESH_INTERVAL_SECONDS doit être >= 30 (respect des quotas API)")
         if self.lookback_hours < 1:
@@ -809,6 +812,7 @@ def load_settings() -> Settings:
             block_minutes_after=get_int("NEWS_BLOCK_MINUTES_AFTER", 15),
             calendar_provider=(get_str("NEWS_CALENDAR_PROVIDER") or "forexfactory").lower(),
             calendar_file=(BASE_DIR / get_str("NEWS_CALENDAR_FILE")) if get_str("NEWS_CALENDAR_FILE") else None,
+            calendar_csv=(BASE_DIR / get_str("NEWS_CALENDAR_CSV")) if get_str("NEWS_CALENDAR_CSV") else None,
         ),
         sentiment=SentimentConfig(
             engine=get_str("SENTIMENT_ENGINE", "vader").lower(),

@@ -27,6 +27,7 @@ Pipeline des actualités et du calendrier économique, et fenêtre de sécurité
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 import threading
@@ -217,6 +218,43 @@ class SimulatedCalendarProvider(CalendarProvider):
         if self.path is not None:
             from_file = [self._parse(item) for item in json.loads(self.path.read_text(encoding="utf-8"))]
         return [*self._events, *from_file]
+
+
+class CsvCalendarProvider(CalendarProvider):
+    """
+    Calendrier maintenu par l'utilisateur dans un fichier CSV (porté de analyste_adaptatif).
+    Colonnes : title, currency, impact (high / medium / low, ou forte / moyenne / faible),
+    scheduled_at_utc (ISO 8601, UTC si aucun fuseau), et facultativement consensus, actual, previous.
+    Une ligne invalide est ignorée (et loguée) ; un fichier absent rend la source indisponible.
+    """
+    name = "CSV utilisateur"
+    REQUIRED = ("title", "currency", "impact", "scheduled_at_utc")
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self.name = f"CSV {self.path.name}"
+
+    def fetch(self) -> list[CalendarEvent]:
+        if not self.path.exists():
+            raise FileNotFoundError(f"calendrier CSV introuvable : {self.path}")
+        events: list[CalendarEvent] = []
+        with self.path.open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            missing = [c for c in self.REQUIRED if c not in (reader.fieldnames or [])]
+            if missing:
+                raise ValueError(f"calendrier CSV {self.path.name} : colonnes manquantes {', '.join(missing)}")
+            for line, row in enumerate(reader, start=2):
+                try:
+                    events.append(CalendarEvent(
+                        time=datetime.fromisoformat(row["scheduled_at_utc"].strip()), source=self.name,
+                        title=row["title"].strip(), currency=row["currency"].strip(),
+                        importance=IMPACT_LABELS[row["impact"].strip().lower()],
+                        consensus=(row.get("consensus") or "").strip() or None,
+                        actual=(row.get("actual") or "").strip() or None,
+                        previous=(row.get("previous") or "").strip() or None))
+                except (KeyError, ValueError, AttributeError) as exc:
+                    log.warning("Calendrier CSV %s, ligne %d ignorée : %s", self.path.name, line, exc)
+        return events
 
 
 # =============================================================================
@@ -533,10 +571,13 @@ _pipeline_lock = threading.Lock()
 def build_providers() -> list[CalendarProvider]:
     cfg = settings.news
     if cfg.calendar_provider == "simulated":
-        return [SimulatedCalendarProvider(path=cfg.calendar_file)]
-    providers: list[CalendarProvider] = [ForexFactoryProvider()]
-    if cfg.calendar_file is not None:                     # annonces ajoutées à la main (résultats réels...)
-        providers.append(SimulatedCalendarProvider(path=cfg.calendar_file))
+        providers: list[CalendarProvider] = [SimulatedCalendarProvider(path=cfg.calendar_file)]
+    else:
+        providers = [ForexFactoryProvider()]
+        if cfg.calendar_file is not None:                 # annonces ajoutées à la main (résultats réels...)
+            providers.append(SimulatedCalendarProvider(path=cfg.calendar_file))
+    if cfg.calendar_csv is not None:                      # calendrier CSV maintenu par l'utilisateur
+        providers.append(CsvCalendarProvider(cfg.calendar_csv))
     return providers
 
 

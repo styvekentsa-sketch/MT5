@@ -481,6 +481,53 @@ export interface AnalysisSetup {
   executed: boolean;
   /** TP1 / TP2 des sorties partielles (null si désactivées) et TP3 = TP de l'ordre */
   take_profits?: { tp1: number | null; tp2: number | null; tp3: number | null };
+  /** Critères codés évalués : C = stratégie, D = données, R = risque, V = vérificateur indépendant */
+  criteria?: SetupCriterion[];
+  /** Explication déterministe : ne cite entre crochets que des critères satisfaits */
+  explanation?: string;
+  /** « opérationnel », ou « dégradé : motif » / « indisponible : motif » */
+  data_quality?: string | null;
+}
+
+export interface SetupCriterion {
+  code: string;
+  label: string;
+  passed: boolean;
+  value: number | string | null;
+  threshold: number | string | null;
+}
+
+/** GET /api/analysis/journal : setup suivi de sa détection à sa fin (refusés compris) */
+export interface JournalSetup {
+  id: string;
+  symbol: string;
+  strategy: string;
+  side: "BUY" | "SELL";
+  style: string | null;
+  status: SetupStatus;
+  first_seen_at: string;
+  last_seen_at: string;
+  expires_at: string | null;
+  entry_price: number | null;
+  stop_loss: number | null;
+  take_profit: number | null;
+  net_reward_risk: number | null;
+  explanation: string;
+  reason: string;
+}
+
+export interface SetupJournalPage {
+  items: JournalSetup[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface SetupTransition {
+  at: string;
+  from_status: SetupStatus | null;
+  to_status: SetupStatus;
+  reason: string;
 }
 
 /** GET /api/analysis/events : fiche structurée d'une annonce économique */

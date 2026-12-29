@@ -30,7 +30,7 @@ import numpy as np
 import pandas as pd
 
 from core.regime_detector import WARMUP_BARS, confirmed_pivots, detect_regime
-from models.schemas import MarketRegime, SetupStatus, Side, TradingStyle
+from models.schemas import Criterion, MarketRegime, SetupStatus, Side, TradingStyle
 from strategies.base import (
     ENTRY_MAX_DRIFT_ATR,
     MIN_NET_REWARD_RISK,
@@ -108,42 +108,66 @@ class PullbackStrategy(BaseStrategy):
         # pas de reading.reasons ici : calculés sur la série miroir pour une vente, ils seraient inversés
         context = (f"Tendance {{tendance}} confirmée (structure + ADX {reading.adx:.0f}) ; retour sur le {{sommet}} cassé "
                    f"(± {RETEST_BAND_ATR:g} ATR), {{creux}} structurel intact")
+        ctx_tf, trig_tf = self.timeframes
+        # Critères codés (cités par l'explication) : les étapes 1 à 4 sont satisfaites pour arriver ici
+        context_criteria = (
+            Criterion(code="C1", label=f"tendance {{tendance}} confirmée en {ctx_tf} (structure + ADX)",
+                      passed=True, value=round(reading.adx or 0.0, 1)),
+            Criterion(code="C2", label=f"dernier {{sommet}} confirmé cassé en clôture ({ctx_tf})", passed=True),
+            Criterion(code="C3", label=f"correction revenue sur le {{sommet}} cassé (± {RETEST_BAND_ATR:g} ATR)",
+                      passed=True, value=round(abs(correction_low - broken.price) / atr, 2),
+                      threshold=RETEST_BAND_ATR),
+            Criterion(code="C4", label="{creux} structurel intact (aucune clôture {sous})", passed=True),
+        )
 
         def plan(status: SetupStatus, entry: float, reason: str, notes: tuple[str, ...] = (),
-                 extra: tuple[tuple[str, float], ...] = ()) -> BuyPlan | None:
+                 extra: tuple[tuple[str, float], ...] = (), criteria: tuple[Criterion, ...] = ()) -> BuyPlan | None:
             if entry <= stop:
                 return None                                          # le prix est déjà sous le stop
             cost = spread
             take_profit = target_for_ratio(Side.BUY, entry, stop, MIN_NET_REWARD_RISK, cost)
             return BuyPlan(status, entry, stop, take_profit, net_reward_risk(Side.BUY, entry, stop, take_profit, cost),
                            MarketRegime.TREND_UP, f"{context} ; {reason}", notes, tuple(levels) + extra,
-                           tuple(indicators))
+                           tuple(indicators), context_criteria + criteria)
+
+        def trigger_criterion(passed: bool) -> tuple[Criterion, ...]:
+            return (Criterion(code="C5", label=f"cassure en clôture du {{sommet}} de correction ({trig_tf}, "
+                                               f"moins de {TRIGGER_FRESH_BARS} bougies)", passed=passed),)
 
         # 5. Déclencheur : cassure du dernier sommet de la correction (timeframe de déclenchement)
         top_time = trig_correction["high"].idxmax()
         correction_highs = [p for p in confirmed_pivots(trig) if p.kind == "high" and p.time > top_time]
         if not correction_highs:
             return plan(SetupStatus.WATCHING, float(ctx["close"].iloc[-1]),
-                        "attente d'un {sommet} de correction confirmé sur le timeframe de déclenchement")
+                        "attente d'un {sommet} de correction confirmé sur le timeframe de déclenchement",
+                        criteria=trigger_criterion(False))
         trigger = correction_highs[-1]
         trig_closes = trig["close"].to_numpy(dtype=float)
         above = np.nonzero(trig_closes[trigger.confirmed_position + 1:] > trigger.price)[0]
         trigger_level = (("sommet_correction", trigger.price),)
         if not above.size:
             return plan(SetupStatus.WATCHING, trigger.price + max(tick, 0.0),
-                        "attente de la cassure du {sommet} de correction", extra=trigger_level)
+                        "attente de la cassure du {sommet} de correction", extra=trigger_level,
+                        criteria=trigger_criterion(False))
         confirm_pos = trigger.confirmed_position + 1 + int(above[0])
         confirm_close = float(trig_closes[confirm_pos])
         extra = trigger_level + (("clôture_confirmation", confirm_close),)
         if len(trig) - 1 - confirm_pos >= TRIGGER_FRESH_BARS:
             return plan(SetupStatus.EXPIRED, confirm_close, "cassure trop ancienne (> "
-                        f"{TRIGGER_FRESH_BARS} bougies de déclenchement)", extra=extra)
+                        f"{TRIGGER_FRESH_BARS} bougies de déclenchement)", extra=extra,
+                        criteria=trigger_criterion(False))
         if quote is None:
             return plan(SetupStatus.WATCHING, confirm_close, "cassure confirmée, prix exécutable indisponible",
-                        extra=extra)
+                        extra=extra, criteria=trigger_criterion(True))
         entry = quote.entry(Side.BUY)
-        if abs(entry - confirm_close) > ENTRY_MAX_DRIFT_ATR * atr:
-            return plan(SetupStatus.INVALIDATED, entry, "cassure confirmée", extra=extra,
-                        notes=(f"entrée refusée : prix à {abs(entry - confirm_close) / atr:.2f} ATR de la clôture "
+        drift = abs(entry - confirm_close) / atr
+        entry_criterion = Criterion(code="C6", label="entrée proche de la clôture de confirmation",
+                                    passed=drift <= ENTRY_MAX_DRIFT_ATR, value=round(drift, 2),
+                                    threshold=ENTRY_MAX_DRIFT_ATR)
+        criteria = trigger_criterion(True) + (entry_criterion,)
+        if not entry_criterion.passed:
+            return plan(SetupStatus.INVALIDATED, entry, "cassure confirmée", extra=extra, criteria=criteria,
+                        notes=(f"entrée refusée : prix à {drift:.2f} ATR de la clôture "
                                f"de confirmation (maximum {ENTRY_MAX_DRIFT_ATR:g})",))
-        return plan(SetupStatus.READY, entry, "cassure confirmée du {sommet} de correction", extra=extra)
+        return plan(SetupStatus.READY, entry, "cassure confirmée du {sommet} de correction", extra=extra,
+                    criteria=criteria)

@@ -173,6 +173,17 @@ class AccountState(BaseModel):
 #  Setup de trading
 # =============================================================================
 
+class Criterion(BaseModel):
+    """Critère réellement évalué ; l'explication d'un setup ne peut citer que ceux-ci, par leur code [Cx]."""
+    model_config = ConfigDict(frozen=True)
+
+    code: str = Field(pattern=r"^[A-Z]\d+$", description="C : stratégie, D : données, V : vérificateur")
+    label: str
+    passed: bool
+    value: float | str | None = None
+    threshold: float | str | None = None
+
+
 class TradingSetup(BaseModel):
     """Opportunité de trade, de sa détection (surveillance) à son exécution ou son abandon."""
 
@@ -195,6 +206,10 @@ class TradingSetup(BaseModel):
     reason: str = ""
     notes: list[str] = Field(default_factory=list)
     indicators: dict[str, Any] = Field(default_factory=dict)
+    criteria: list[Criterion] = Field(default_factory=list, description="Critères évalués (stratégie, données, "
+                                                                        "vérificateur)")
+    explanation: str = Field(default="", description="Explication déterministe citant les critères satisfaits")
+    data_quality: str | None = Field(default=None, description="opérationnel, dégradé : motif, indisponible : motif")
 
     @field_validator("symbol")
     @classmethod

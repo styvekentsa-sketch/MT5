@@ -212,7 +212,7 @@ def test_analysis_sends_alerts_for_ready_and_news_blocked_setups(broker, sent, m
     assert [title for title, *_ in sent] == ["Setup validé · EURUSD BUY", "Blocage · EURUSD · annonce majeure"]
 
 
-def test_engine_alerts_losses_after_review(broker, sent):
+def test_engine_alerts_closed_trades_after_review(broker, sent):
     engine = TradingEngine(symbols=["EURUSD"], broker=broker)
     loss = {"outcome": "loss", "message": "perte", "analysis": None,
             "trade": {"ticket": 7, "symbol": "EURUSD", "side": "SELL", "net_profit": -20.0, "mode": "day"}}
@@ -220,7 +220,7 @@ def test_engine_alerts_losses_after_review(broker, sent):
            "trade": {"ticket": 8, "symbol": "EURUSD", "side": "BUY", "net_profit": 20.0, "mode": "day"}}
     engine.memory = type("Memory", (), {"review": lambda self, b: [loss, win]})()
     engine._review_closed_trades()
-    assert [title for title, *_ in sent] == ["Perte · EURUSD SELL -20.00"]
+    assert [title for title, *_ in sent] == ["Perte · EURUSD SELL -20.00", "Gain · EURUSD BUY +20.00"]
 
 
 def test_console_channel_writes_text():

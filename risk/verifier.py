@@ -5,6 +5,7 @@ broker, sans réutiliser le calcul de taille ni les autres contrôles de risque 
 dans ces modules ne peut pas le contourner.
 
 Règles (toutes évaluées, motif complet) :
+  0. Cohérence : entrée, stop et objectif dans le bon sens ; distances au-delà du stops level du broker
   1. Ratio net estimé (gain - coût) / (perte + coût) >= RISK_MIN_NET_REWARD_RISK (3), coût = spread ;
      un ordre sans TP est refusé (ratio incalculable)
   2. Spread actuel :
@@ -81,6 +82,18 @@ def verify_order(symbol: str, side: str, entry: float, sl: float, tp: float | No
             return Verdict(False, ("prix ou spécifications du symbole indisponibles",))
         spread = tick.ask - tick.bid
         values["spread_points"] = tick.spread_points
+
+        # 0. Cohérence des niveaux (portée de analyste_adaptatif) : sens, distance minimale du broker
+        sign = 1 if side_enum == Side.BUY else -1
+        checks["direction"] = sign * (entry - sl) > 0 and (tp is None or sign * (tp - entry) > 0)
+        if not checks["direction"]:
+            failures.append("incohérence de direction entre entrée, stop et objectif")
+        minimum_distance = specs.stops_level * specs.point
+        checks["distance_broker"] = abs(entry - sl) >= minimum_distance and (
+            tp is None or abs(tp - entry) >= minimum_distance)
+        if not checks["distance_broker"]:
+            failures.append(f"stop ou objectif à moins de la distance minimale du broker "
+                            f"({specs.stops_level} points)")
 
         # 1. Ratio net
         if tp is None:

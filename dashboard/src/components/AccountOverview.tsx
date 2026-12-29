@@ -17,12 +17,12 @@ interface MetricCardProps {
 
 function MetricCard({ label, icon, value, sub, accent = "border-l-line-strong" }: MetricCardProps) {
   return (
-    <div className={`min-w-0 rounded-md border border-l-2 border-line bg-surface px-4 py-3.5 sm:px-5 sm:py-4 ${accent}`}>
-      <div className="flex items-center justify-between gap-2 text-xs font-medium tracking-[0.08em] text-slate-400 uppercase">
+    <div className={`flex min-w-0 flex-col justify-center border-l-2 bg-surface px-4 py-3 sm:px-5 sm:py-3.5 ${accent}`}>
+      <div className="flex items-center justify-between gap-2 text-[11px] font-medium tracking-[0.08em] text-slate-500 uppercase">
         <span className="truncate">{label}</span>
         <span className="shrink-0 text-slate-600">{icon}</span>
       </div>
-      <div className="mt-1.5 overflow-hidden font-mono text-xl font-medium text-ellipsis whitespace-nowrap text-white tabular-nums sm:mt-3 sm:text-2xl xl:text-[1.6rem] xl:leading-8">
+      <div className="mt-1.5 overflow-hidden font-mono text-lg font-medium text-ellipsis whitespace-nowrap text-white tabular-nums sm:mt-2 sm:text-xl xl:text-[1.45rem] xl:leading-8">
         {value}
       </div>
       {sub && <div className="mt-1 text-[11px] text-slate-400 tabular-nums sm:text-xs">{sub}</div>}
@@ -70,7 +70,7 @@ function AccountIdentity({ account, connected, session, onLogin, onLogout }: { a
         : { dot: "bg-rose-500", text: "text-rose-300", label: "Déconnecté" };
 
   return (
-    <div className="flex flex-col gap-3 rounded-md border border-line bg-surface px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+    <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5 xl:flex-col xl:items-start xl:justify-center xl:gap-2 xl:py-3 xl:border-r xl:border-line">
       <div className="min-w-0">
         <div className="flex items-center gap-2.5">
           <span
@@ -88,7 +88,7 @@ function AccountIdentity({ account, connected, session, onLogin, onLogout }: { a
             {isMt5 ? "MetaTrader 5" : isSim ? "Simulation" : `${account.broker} · ccxt`}
           </span>
         </div>
-        <h2 className="mt-1.5 truncate text-lg font-semibold text-white sm:text-xl" title={title}>
+        <h2 className="mt-1 truncate text-lg font-semibold text-white sm:text-xl" title={title}>
           {title}
         </h2>
         {details.length > 0 && (
@@ -97,7 +97,7 @@ function AccountIdentity({ account, connected, session, onLogin, onLogout }: { a
           </p>
         )}
       </div>
-      <div className="flex shrink-0 flex-col gap-2 sm:items-end">
+      <div className="flex shrink-0 flex-col gap-2 sm:items-end xl:flex-row xl:flex-wrap xl:items-center">
         <div className="flex flex-wrap items-center gap-1.5">
           {isSim && <Tag className="border-amber-500/60 bg-amber-500/15 text-amber-300">Simulation · données fictives</Tag>}
           {session?.source === "dashboard" && <Tag className="border-sky-500/40 bg-sky-500/10 text-sky-300">Session web</Tag>}
@@ -140,18 +140,18 @@ interface AccountOverviewProps extends SessionActions {
 export function AccountOverview({ account, connected = null, session, onLogin, onLogout }: AccountOverviewProps) {
   if (!account) {
     return (
-      <div className="flex flex-col gap-4 lg:gap-6">
-        <div className="rounded-md border border-line bg-surface px-4 py-4 sm:px-5">
+      <div className="grid overflow-hidden rounded-md border border-line bg-surface xl:grid-cols-[minmax(20rem,1fr)_2.4fr]">
+        <div className="px-4 py-4 sm:px-5 xl:border-r xl:border-line">
           <Skeleton className="h-3 w-28" />
           <Skeleton className="mt-3 h-5 w-48" />
-          <Skeleton className="mt-2 h-3 w-64" />
+          <Skeleton className="mt-2 h-3 w-64 max-w-full" />
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:gap-6 xl:grid-cols-4">
+        <div className="grid grid-cols-2 gap-px border-t border-line bg-line xl:grid-cols-4 xl:border-t-0">
           {Array.from({ length: 4 }, (_, i) => (
-            <div key={i} className="rounded-md border border-line bg-surface p-4 sm:p-5">
-              <Skeleton className="h-3 w-24" />
-              <Skeleton className="mt-4 h-7 w-36" />
-              <Skeleton className="mt-2 h-3 w-20" />
+            <div key={i} className="bg-surface px-4 py-3.5 sm:px-5">
+              <Skeleton className="h-3 w-20" />
+              <Skeleton className="mt-3 h-6 w-32 max-w-full" />
+              <Skeleton className="mt-2 h-3 w-16" />
             </div>
           ))}
         </div>
@@ -163,10 +163,11 @@ export function AccountOverview({ account, connected = null, session, onLogin, o
   const equityDelta = account.equity - account.balance;
   const dailyUp = account.daily_pl >= 0;
 
+  // Un seul panneau : identité, puis les 4 métriques séparées par des filets (grille 2×2, en ligne à partir de xl)
   return (
-    <div className="flex flex-col gap-4 lg:gap-6">
+    <div className="grid overflow-hidden rounded-md border border-line bg-surface xl:grid-cols-[minmax(20rem,1fr)_2.4fr]">
       <AccountIdentity account={account} connected={connected} session={session} onLogin={onLogin} onLogout={onLogout} />
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:gap-6 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-px border-t border-line bg-line xl:grid-cols-4 xl:border-t-0">
         <MetricCard
           label="Solde"
           icon={<Landmark className="size-4" />}

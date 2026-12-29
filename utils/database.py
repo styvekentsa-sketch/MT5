@@ -10,6 +10,8 @@ Tables :
   - webhooks_log     : signaux entrants (acceptés et refusés), payload JSON masqué
   - market_sentiment : articles scrapés (un enregistrement par lien) et leur analyse
   - trade_decisions  : décision du moteur pour chaque symbole à chaque tour
+  - setup_journal    : setups suivis de leur détection à leur fin (refusés compris), sans doublon
+  - setup_transitions: changements de statut de chaque setup journalisé
 
 Usage :
     from utils.database import get_database
@@ -33,7 +35,7 @@ from utils.logger import get_logger
 
 log = get_logger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 500
 MEMORY = ":memory:"
@@ -93,7 +95,42 @@ CREATE TABLE IF NOT EXISTS trade_decisions (
 );
 CREATE INDEX IF NOT EXISTS idx_decisions_time ON trade_decisions (decided_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_symbol ON trade_decisions (symbol, decided_at);
+
+-- Journal des setups (porté de analyste_adaptatif) : un setup suivi de sa détection à sa fin,
+-- refusés compris ; une seule ligne ouverte par (symbole, stratégie, sens), reprise après redémarrage
+CREATE TABLE IF NOT EXISTS setup_journal (
+    id             TEXT    PRIMARY KEY,             -- identifiant du premier setup détecté
+    symbol         TEXT    NOT NULL,
+    strategy       TEXT    NOT NULL,
+    side           TEXT    NOT NULL,
+    style          TEXT,
+    status         TEXT    NOT NULL,                -- surveillance, prêt, invalidé, expiré
+    first_seen_at  TEXT    NOT NULL,
+    last_seen_at   TEXT    NOT NULL,
+    expires_at     TEXT,
+    entry_price    REAL,
+    stop_loss      REAL,
+    take_profit    REAL,
+    net_reward_risk REAL,
+    explanation    TEXT    NOT NULL DEFAULT '',
+    reason         TEXT    NOT NULL DEFAULT '',     -- dernier motif (refus, ou raison du setup)
+    data           TEXT    NOT NULL                 -- JSON : dernier état complet du setup
+);
+CREATE INDEX IF NOT EXISTS idx_setup_journal_open ON setup_journal (symbol, strategy, side, status);
+CREATE INDEX IF NOT EXISTS idx_setup_journal_seen ON setup_journal (last_seen_at);
+
+CREATE TABLE IF NOT EXISTS setup_transitions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    setup_id    TEXT    NOT NULL,
+    at          TEXT    NOT NULL,
+    from_status TEXT,                               -- NULL : création
+    to_status   TEXT    NOT NULL,
+    reason      TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_setup_transitions ON setup_transitions (setup_id, id);
 """
+
+OPEN_SETUP_STATUSES = ("surveillance", "prêt")     # valeurs de SetupStatus.WATCHING / READY
 
 WEBHOOK_COLUMNS = ("received_at", "source", "symbol", "action", "accepted", "reason", "client", "size_bytes", "payload")
 ARTICLE_COLUMNS = ("link", "title", "source", "published_at", "snippet", "score", "label", "keywords", "symbols")
@@ -102,7 +139,8 @@ DECISION_COLUMNS = ("decided_at", "cycle", "symbol", "status", "action", "confid
                     "direction", "verdict", "mode")
 # Colonnes ajoutées après la première version : ajoutées aux bases existantes à l'ouverture
 MIGRATIONS = {"trade_decisions": (("direction", "TEXT"), ("verdict", "TEXT NOT NULL DEFAULT ''"), ("mode", "TEXT"))}
-PURGE_TABLES = {"webhooks_log": "received_at", "market_sentiment": "last_seen_at", "trade_decisions": "decided_at"}
+PURGE_TABLES = {"webhooks_log": "received_at", "market_sentiment": "last_seen_at", "trade_decisions": "decided_at",
+                "setup_journal": "last_seen_at", "setup_transitions": "at"}
 
 
 # =============================================================================
@@ -345,6 +383,92 @@ class Database:
             params.append(_iso(since))
         rows, total = self._paginate("trade_decisions", where, params, "id DESC", limit, offset)
         return [self._decision_row(r) for r in rows], total
+
+    # ------------------------------------------------------------------ setup_journal
+
+    def record_setup(self, setup: Any, now: datetime | None = None) -> str | None:
+        """
+        Journalise un setup analysé (TradingSetup). Ligne ouverte du même (symbole, stratégie, sens) :
+        mise à jour, avec une transition si le statut change ; sinon nouvelle ligne. Retourne l'identifiant
+        du journal, ou None en cas d'erreur. Les setups ouverts arrivés à expiration sont d'abord clos.
+        """
+        now = now or datetime.now(timezone.utc)
+        at = _iso(now)
+        status = setup.status.value
+        reason = (setup.notes[-1] if setup.notes else setup.reason)[:500]
+        self.expire_setups(now)
+        with self._lock:
+            latest = self._read("SELECT id, status, reason FROM setup_journal WHERE symbol = ? AND strategy = ? "
+                                "AND side = ? ORDER BY last_seen_at DESC, first_seen_at DESC LIMIT 1",
+                                [setup.symbol, setup.strategy, setup.side.value])
+            values = [status, at, _iso(setup.expires_at), setup.entry_price, setup.stop_loss, setup.take_profit,
+                      setup.net_reward_risk, setup.explanation, reason, _dumps(setup.model_dump(mode="json"))]
+            update = ("UPDATE setup_journal SET status = ?, last_seen_at = ?, expires_at = ?, entry_price = ?, "
+                      "stop_loss = ?, take_profit = ?, net_reward_risk = ?, explanation = ?, reason = ?, data = ? "
+                      "WHERE id = ?")
+            if latest:
+                journal_id, previous = latest[0]["id"], latest[0]["status"]
+                if previous in OPEN_SETUP_STATUSES:          # setup suivi : mis à jour
+                    self._write(update, [*values, journal_id])
+                    if previous != status:
+                        self._add_transition(journal_id, at, previous, status, reason)
+                    return journal_id
+                if previous == status and latest[0]["reason"] == reason:   # même refus, toujours d'actualité
+                    self._write(update, [*values, journal_id])
+                    return journal_id
+            if status not in OPEN_SETUP_STATUSES and not setup.notes:
+                return None                      # ni suivi ni refus motivé : rien à journaliser
+            cursor = self._write(
+                "INSERT OR IGNORE INTO setup_journal (id, symbol, strategy, side, style, status, first_seen_at, "
+                "last_seen_at, expires_at, entry_price, stop_loss, take_profit, net_reward_risk, explanation, reason, "
+                "data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [setup.id, setup.symbol, setup.strategy, setup.side.value, setup.style.value, status, at, *values[1:]])
+            if cursor is None or cursor.rowcount == 0:
+                return None
+            self._add_transition(setup.id, at, None, status, reason)
+            return setup.id
+
+    def _add_transition(self, setup_id: str, at: str | None, from_status: str | None, to_status: str,
+                        reason: str) -> None:
+        self._write("INSERT INTO setup_transitions (setup_id, at, from_status, to_status, reason) VALUES (?, ?, ?, ?, ?)",
+                    [setup_id, at, from_status, to_status, reason])
+
+    def expire_setups(self, now: datetime | None = None) -> int:
+        """Clôt (statut expiré) les setups ouverts dont la validité est dépassée ; retourne leur nombre."""
+        at = _iso(now or datetime.now(timezone.utc))
+        with self._lock:
+            due = self._read(f"SELECT id, status FROM setup_journal WHERE expires_at IS NOT NULL AND expires_at < ? "
+                             f"AND status IN ({', '.join('?' * len(OPEN_SETUP_STATUSES))})", [at, *OPEN_SETUP_STATUSES])
+            for row in due:
+                self._write("UPDATE setup_journal SET status = 'expiré' WHERE id = ?", [row["id"]])
+                self._add_transition(row["id"], at, row["status"], "expiré", "validité dépassée")
+        return len(due)
+
+    @staticmethod
+    def _journal_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["data"] = _loads(item["data"], {})
+        return item
+
+    def list_setup_journal(self, limit: int = DEFAULT_PAGE_SIZE, offset: int = 0, symbol: str | None = None,
+                           status: str | Iterable[str] | None = None) -> tuple[list[dict[str, Any]], int]:
+        """(setups journalisés, du plus récemment vu au plus ancien, total), filtrables par symbole et statut(s)."""
+        where, params = [], []
+        if symbol:
+            where.append("symbol = ?")
+            params.append(symbol)
+        if status:
+            statuses = [status] if isinstance(status, str) else list(status)
+            where.append(f"status IN ({', '.join('?' * len(statuses))})")
+            params.extend(statuses)
+        rows, total = self._paginate("setup_journal", where, params, "last_seen_at DESC, first_seen_at DESC",
+                                     limit, offset)
+        return [self._journal_row(r) for r in rows], total
+
+    def setup_transitions(self, setup_id: str) -> list[dict[str, Any]]:
+        """Transitions d'un setup journalisé, de la création au dernier changement."""
+        return [dict(r) for r in self._read("SELECT at, from_status, to_status, reason FROM setup_transitions "
+                                            "WHERE setup_id = ? ORDER BY id", [setup_id])]
 
     # ------------------------------------------------------------------ maintenance
 

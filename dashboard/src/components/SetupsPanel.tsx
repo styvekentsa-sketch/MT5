@@ -1,6 +1,6 @@
-import { CheckCircle2, Crosshair, RefreshCw, Rocket, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Check, CheckCircle2, ChevronRight, Crosshair, Database, RefreshCw, Rocket, ThumbsDown, ThumbsUp, X } from "lucide-react";
 import { useState } from "react";
-import type { AnalysisSetup, SetupsReport } from "../api/types";
+import type { AnalysisSetup, SetupCriterion, SetupsReport } from "../api/types";
 import { formatClock, formatNumber, formatTime } from "../lib/format";
 import { Button } from "./ui/Button";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
@@ -31,6 +31,98 @@ const STATUS_STYLE: Record<AnalysisSetup["status"], string> = {
   invalidé: "border-line text-slate-400",
   expiré: "border-line text-slate-500",
 };
+
+/** Badge de qualité des données : opérationnel / dégradé / indisponible (motif en infobulle). */
+export function QualityBadge({ quality }: { quality: string | null | undefined }) {
+  if (!quality) return null;
+  const [state, ...rest] = quality.split(":");
+  const key = state.trim().toLowerCase();
+  const style = key.startsWith("op")
+    ? "border-emerald-500/30 text-emerald-300"
+    : key.startsWith("dég")
+      ? "border-amber-500/50 bg-amber-500/10 text-amber-300"
+      : "border-rose-500/50 bg-rose-500/10 text-rose-300";
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase ${style}`}
+      title={rest.length ? `Données ${quality}` : "Qualité des données"}
+    >
+      <Database className="size-3" aria-hidden />
+      {state.trim()}
+    </span>
+  );
+}
+
+function criterionValue(v: SetupCriterion["value"]): string {
+  if (v === null) return "";
+  return typeof v === "number" ? formatNumber(v, Math.abs(v) >= 100 ? 0 : 2) : v;
+}
+
+/** Puce d'un critère codé : ✓ satisfait / ✗ non satisfait, libellé, valeur et seuil en infobulle. */
+function CriterionChip({ c }: { c: SetupCriterion }) {
+  const detail = [c.value !== null ? `valeur ${criterionValue(c.value)}` : "", c.threshold !== null ? `seuil ${criterionValue(c.threshold)}` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <li
+      className={`inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] ${
+        c.passed ? "border-line-strong bg-surface-2 text-slate-300" : "border-rose-500/40 bg-rose-500/10 text-rose-200"
+      }`}
+      title={`${c.code} · ${c.label}${detail ? ` (${detail})` : ""}`}
+    >
+      {c.passed ? (
+        <Check className="size-3 shrink-0 text-emerald-400" aria-label="satisfait" />
+      ) : (
+        <X className="size-3 shrink-0 text-rose-400" aria-label="non satisfait" />
+      )}
+      <span className="font-mono text-[10px] text-slate-500">{c.code}</span>
+      <span className="truncate">{c.label}</span>
+    </li>
+  );
+}
+
+/** Critères groupés : la stratégie (C), puis données, risque et vérificateur (D, R, V). */
+function CriteriaList({ criteria }: { criteria: SetupCriterion[] }) {
+  if (criteria.length === 0) return null;
+  const passed = criteria.filter((c) => c.passed).length;
+  return (
+    <div className="mt-3">
+      <div className="mb-1 flex items-center gap-2 text-[10px] tracking-[0.06em] text-slate-500 uppercase">
+        Critères
+        <span className={`font-mono ${passed === criteria.length ? "text-emerald-300" : "text-amber-300"}`}>
+          {passed}/{criteria.length}
+        </span>
+      </div>
+      <ul className="flex flex-wrap gap-1" aria-label="Critères évalués">
+        {criteria.map((c) => (
+          <CriterionChip key={c.code} c={c} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Explication déterministe, repliée par défaut (les crochets [Cx] renvoient aux puces). */
+export function Explanation({ text }: { text: string | undefined }) {
+  if (!text) return null;
+  return (
+    <details className="group mt-3 rounded border border-line bg-canvas/60">
+      <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 px-3 text-xs font-medium text-slate-300 select-none hover:text-white [&::-webkit-details-marker]:hidden">
+        <ChevronRight className="size-3.5 transition group-open:rotate-90" aria-hidden />
+        Explication
+      </summary>
+      <p className="border-t border-line px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-line text-slate-300">
+        {text.split(/(\[[A-Z]\d+\])/).map((part, i) =>
+          /^\[[A-Z]\d+\]$/.test(part) ? (
+            <span key={i} className="text-sky-300">{part}</span>
+          ) : (
+            part
+          ),
+        )}
+      </p>
+    </details>
+  );
+}
 
 function Level({ label, value, className = "text-slate-100" }: { label: string; value: string; className?: string }) {
   return (
@@ -64,6 +156,7 @@ function SetupCard({ s, currency, minRatio, block, pending, onExecute }: {
         <span className="font-mono text-[11px] text-slate-400">
           {s.strategy} · {s.style} · {s.regime}
         </span>
+        <QualityBadge quality={s.data_quality} />
         {s.expires_at && s.status !== "expiré" && (
           <span className="ml-auto font-mono text-[11px] text-slate-500">valable jusqu'à {formatClock(s.expires_at)}</span>
         )}
@@ -112,6 +205,9 @@ function SetupCard({ s, currency, minRatio, block, pending, onExecute }: {
           ))}
         </ul>
       </div>
+
+      <CriteriaList criteria={s.criteria ?? []} />
+      <Explanation text={s.explanation} />
 
       {s.status === "prêt" && onExecute && (
         <div className="mt-3 flex flex-wrap items-center gap-3">

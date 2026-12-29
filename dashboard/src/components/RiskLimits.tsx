@@ -62,7 +62,7 @@ export function RiskLimits({ limits }: RiskLimitsProps) {
           <Skeleton className="h-10" />
         </div>
       ) : (
-        <div className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5">
+        <div className="grid gap-x-6 gap-y-4 p-4 sm:grid-cols-2 sm:p-5 xl:grid-cols-4">
           <Gauge
             label="Perte du jour"
             value={Math.max(0, limits.daily_loss_pct ?? 0)}
@@ -97,7 +97,7 @@ export function RiskLimits({ limits }: RiskLimitsProps) {
               reachedText="Plus de nouvelle position dans le même sens sur cette devise"
             />
           )}
-          <p className="font-mono text-[11px] text-slate-500 tabular-nums sm:col-span-2">
+          <p className="font-mono text-[11px] text-slate-500 tabular-nums sm:col-span-2 xl:col-span-4">
             {limits.risk_per_trade_pct} % par position · {limits.max_total_risk_pct} % cumulé ·{" "}
             {limits.max_open_positions} positions max · {limits.deals_today} transaction(s) aujourd'hui
           </p>

@@ -4,6 +4,7 @@ Mode analyste dans le dashboard (LECTURE SEULE, aucun ordre) :
   - GET /api/analysis/risk         état des limites journalières (perte max, pertes consécutives)
   - GET /api/analysis/setups       propositions des stratégies à setups, arguments pour / contre
   - POST /api/analysis/setups/{id}/execute   exécution manuelle d'un setup prêt (ordre réel, LIVE)
+  - GET /api/analysis/journal      journal des setups (refusés compris) et leurs transitions
   - GET /api/analysis/indicators   ATR, ADX, pivots confirmés, supports / résistances, régime
   - GET /api/analysis/performance  statistiques par stratégie : trades réels clos et backtests
 """
@@ -223,6 +224,36 @@ def execute_proposed_setup(setup_id: str, request: Request,
     return {"success": True, "message": result.message, "setup_id": setup_id, "symbol": setup.symbol,
             "side": setup.side.value, "ticket": result.ticket, "volume": result.volume, "price": result.price,
             "sl": result.sl, "tp": result.tp, "checks": result.checks}
+
+
+# ----------------------------------------------------------------- journal des setups
+
+@router.get("/journal", summary="Journal des setups : suivis, prêts, refusés, expirés")
+def setup_journal(
+    symbol: str | None = Query(None, description="Filtrer par symbole"),
+    status_filter: list[str] | None = Query(None, alias="status", description="surveillance, prêt, invalidé, expiré"),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> dict[str, Any]:
+    """Setups journalisés à chaque analyse (refusés compris, sans doublon), du plus récemment vu au plus ancien."""
+    from utils.database import get_database
+
+    valid = {s.value for s in SetupStatus}
+    unknown = [s for s in status_filter or [] if s not in valid]
+    if unknown:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"Statut inconnu : {', '.join(unknown)} (valeurs : {', '.join(sorted(valid))})")
+    items, total = get_database().list_setup_journal(limit=limit, offset=offset,
+                                                     symbol=symbol.strip().upper() if symbol else None,
+                                                     status=status_filter or None)
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@router.get("/journal/{setup_id}/transitions", summary="Changements de statut d'un setup journalisé")
+def setup_journal_transitions(setup_id: str) -> dict[str, Any]:
+    from utils.database import get_database
+
+    return {"setup_id": setup_id, "transitions": get_database().setup_transitions(setup_id)}
 
 
 # ----------------------------------------------------------------- indicateurs

@@ -477,7 +477,7 @@ class TradingEngine:
             return
         for event in events:
             trade = event["trade"]
-            alerts.trade_closed(event)                     # pertes : conclusion du post-mortem
+            alerts.trade_closed(event)                     # gain, ou perte avec la conclusion du post-mortem
             self._record_decision(SymbolOutcome(
                 trade["symbol"], "trade_closed", event["message"],
                 {"mode": trade.get("mode"), "direction": trade["side"]}, ticket=trade["ticket"],
@@ -602,6 +602,7 @@ class TradingEngine:
                 log.exception("[%s] Journal d'entrée impossible pour le ticket #%s", symbol, result.ticket)
         log.info("[%s] %s[%s] %s %s @ %s | SL %s | TP %s | ticket #%d", symbol, "[DRY RUN] " if result.dry_run else "",
                  label.upper(), side, f"{result.volume:g}", result.price, result.sl, result.tp, result.ticket)
+        alerts.trade_opened(result, label, setup.reason)
         return SymbolOutcome(symbol, "traded", f"ticket #{result.ticket}", decision, volume=result.volume,
                              ticket=result.ticket, verdict=f"[{label}] {side} : {setup.reason}"), None
 
@@ -739,6 +740,7 @@ class TradingEngine:
         log.info("[%s] %s%s %s @ %s | SL %s | TP %s | ticket #%d | confiance %s%%",
                  symbol, "[DRY RUN] " if result.dry_run else "", action, f"{result.volume:g}",
                  result.price, result.sl, result.tp, result.ticket, decision.get("confidence", 0))
+        alerts.trade_opened(result, decision.get("mode") or "signal", decision.get("verdict", ""))
         return SymbolOutcome(symbol, "traded", f"ticket #{result.ticket}", decision,
                              volume=result.volume, ticket=result.ticket,
                              verdict=f"{action} {result.volume:g} exécuté{' (simulation PAPER)' if result.dry_run else ''}"

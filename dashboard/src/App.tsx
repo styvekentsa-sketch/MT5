@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, errorMessage, isSameOrigin, scopedConnection, type ApiError, type Connection } from "./api/client";
+import { api, canQuery, errorMessage, scopedConnection, type ApiError, type Connection } from "./api/client";
 import type { AnalysisSetup, MT5LoginRequest } from "./api/types";
 import { AccountOverview } from "./components/AccountOverview";
 import { AccountsBar } from "./components/AccountsBar";
@@ -18,6 +18,7 @@ import { PositionsTable } from "./components/PositionsTable";
 import { RiskLimits } from "./components/RiskLimits";
 import { SentimentMonitor } from "./components/SentimentMonitor";
 import { SetupsPanel } from "./components/SetupsPanel";
+import { SetupJournalPanel, type JournalFilter } from "./components/SetupJournalPanel";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Toasts } from "./components/ui/Toasts";
 import { useConnection } from "./hooks/useConnection";
@@ -42,8 +43,13 @@ const DECISIONS_POLL_MS = 5_000;
 const DECISIONS_LIMIT = 50;
 // Mode analyste : l'analyse des setups est mise en cache 15 s côté serveur
 const SETUPS_POLL_MS = 30_000;
+// Journal des setups (SQLite côté bot) : vue « Analyse » uniquement
+const JOURNAL_POLL_MS = 30_000;
+const JOURNAL_LIMIT = 30;
 const RISK_POLL_MS = 10_000;
 const PERFORMANCE_POLL_MS = 60_000;
+
+const TABS = ["account", "positions", "news", "engine", "analysis", "data"] as const satisfies readonly Tab[];
 
 const VIEW_TABS = [
   { label: "Trading", tab: "account" },
@@ -57,10 +63,18 @@ export default function App() {
   const installState = useInstallPrompt();
   const online = useOnlineStatus();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [tab, setTab] = useState<Tab>("account");
+  // Vue initiale lue dans l'adresse (#analysis, #data...) : les vues peuvent être mises en favori
+  const [tab, setTab] = useState<Tab>(() => {
+    const hash = window.location.hash.slice(1);
+    return (TABS as readonly string[]).includes(hash) ? (hash as Tab) : "account";
+  });
+  useEffect(() => {
+    const next = tab === "account" ? window.location.pathname + window.location.search : `#${tab}`;
+    window.history.replaceState(null, "", next);
+  }, [tab]);
   // Sans clé, l'adresse de la page est tentée : accès en lecture seule fourni par le serveur du dashboard
   // (DASHBOARD_AUTO_VIEWER) ; sinon l'API répond 401 et la fenêtre de connexion s'ouvre.
-  const enabled = connection.apiKey !== "" || isSameOrigin(connection.baseUrl);
+  const enabled = canQuery(connection);
 
   // Multi-comptes : la passerelle liste les comptes ; une API de compte unique répond 404 (pas de sélecteur)
   const [accountsUnsupported, setAccountsUnsupported] = useState(false);
@@ -168,6 +182,16 @@ export default function App() {
     SETUPS_POLL_MS,
     enabled && !onDataView,
     scoped.baseUrl,
+  );
+  const [journalFilter, setJournalFilter] = useState<JournalFilter>("all");
+  const setupJournal = usePolling(
+    useCallback(
+      (s: AbortSignal) => api.setupJournal(scoped, journalFilter, JOURNAL_LIMIT, s),
+      [scoped, journalFilter],
+    ),
+    JOURNAL_POLL_MS,
+    enabled && onAnalysisView,
+    `${scoped.baseUrl}|${journalFilter}`,
   );
   const riskLimits = usePolling(
     useCallback((s: AbortSignal) => api.riskLimits(scoped, s), [scoped]),
@@ -295,6 +319,12 @@ export default function App() {
         onInstall={() => void handleInstall()}
         onOpenSettings={() => setSettingsOpen(true)}
         accountLabel={multiAccount ? activeAccount?.label : undefined}
+        demoAccount={account.data?.account_type === "demo" || account.data?.account_type === "paper"}
+        views={VIEW_TABS.map(({ label, tab: target }) => ({
+          label,
+          active: target === "account" ? onTradingView : tab === target,
+          onSelect: () => setTab(target),
+        }))}
         onStart={() =>
           perform("Démarrage", async () => {
             const result = await api.start(scoped);
@@ -323,29 +353,11 @@ export default function App() {
         }
       />
 
-      <main className="px-safe pb-mobile-nav mx-auto flex w-full max-w-7xl min-w-0 flex-col gap-4 pt-4 md:pb-8 lg:gap-6 lg:pt-6 2xl:max-w-[100rem]">
+      <main className="px-safe pb-mobile-nav mx-auto flex w-full max-w-[110rem] min-w-0 flex-col gap-4 pt-4 md:pb-8 lg:gap-5 lg:pt-5">
         <ConnectionBanner online={online} baseUrl={connection.baseUrl} error={bannerError} status={status.data} />
 
         {multiAccount && <AccountsBar accounts={accountList} selected={selectedAccount} onSelect={selectAccount} />}
 
-        <nav className="hidden gap-1 self-start rounded-md border border-line bg-surface-2 p-1 md:flex" aria-label="Vues">
-          {VIEW_TABS.map(({ label, tab: target }) => {
-            const active = target === "account" ? onTradingView : tab === target;
-            return (
-              <button
-                key={target}
-                type="button"
-                onClick={() => setTab(target)}
-                aria-current={active ? "page" : undefined}
-                className={`h-10 rounded-lg px-4 text-sm font-semibold transition ${
-                  active ? "bg-sky-500/90 text-white" : "text-slate-300 hover:bg-line"
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </nav>
 
         {onDataView && (
           <DataFeedsPage
@@ -364,13 +376,27 @@ export default function App() {
         )}
 
         {onAnalysisView && (
-          <SetupsPanel
-            report={setups.data}
-            currency={account.data?.currency ?? "USD"}
-            lastUpdated={setups.lastUpdated}
-            onRefresh={setups.refresh}
-            onExecute={canControl ? handleExecuteSetup : undefined}
-          />
+          <div className="grid grid-cols-1 items-start gap-4 lg:gap-5 xl:grid-cols-12">
+            <div className="min-w-0 xl:col-span-7">
+              <SetupsPanel
+                report={setups.data}
+                currency={account.data?.currency ?? "USD"}
+                lastUpdated={setups.lastUpdated}
+                onRefresh={setups.refresh}
+                onExecute={canControl ? handleExecuteSetup : undefined}
+              />
+            </div>
+            <div className="min-w-0 xl:col-span-5">
+              <SetupJournalPanel
+                page={setupJournal.data}
+                filter={journalFilter}
+                onFilterChange={setJournalFilter}
+                connection={scoped}
+                lastUpdated={setupJournal.lastUpdated}
+                onRefresh={setupJournal.refresh}
+              />
+            </div>
+          </div>
         )}
         {onAnalysisView && (
           <MarketContextPanel connection={scoped} symbols={status.data?.symbols ?? []} active={enabled && onAnalysisView} />
@@ -391,18 +417,18 @@ export default function App() {
             onLogin={canControl ? () => setLoginOpen(true) : undefined}
             onLogout={canControl ? handleLogout : undefined}
           />
-          <div className="mt-4 lg:mt-6">
+          <div className="mt-4 lg:mt-5">
             <RiskLimits limits={riskLimits.data} />
           </div>
         </div>
 
         {/*
           Mobile : une colonne. Tablette (md) : graphique pleine largeur, puis positions + moteur
-          à gauche et actualités à droite. Bureau (xl) : graphique, positions et moteur sur 3/5,
-          actualités sur 2/5 de toute la hauteur (disposition station de trading).
+          à gauche et actualités à droite. Bureau (xl) : graphique, positions et moteur sur 8/12,
+          actualités sur 4/12 de toute la hauteur (disposition station de trading).
         */}
-        <div className={`grid grid-cols-1 items-start gap-4 md:grid-cols-2 lg:gap-6 xl:grid-cols-5 ${onTradingView ? "" : "hidden"}`}>
-            <div className={`min-w-0 md:col-span-2 xl:col-span-3 xl:col-start-1 xl:row-start-1 ${panel("positions")}`}>
+        <div className={`grid grid-cols-1 items-start gap-4 md:grid-cols-2 lg:gap-5 xl:grid-cols-12 ${onTradingView ? "" : "hidden"}`}>
+            <div className={`min-w-0 md:col-span-2 xl:col-span-8 xl:col-start-1 xl:row-start-1 ${panel("positions")}`}>
               <PriceChart
                 connection={scoped}
                 symbols={status.data?.symbols ?? []}
@@ -412,7 +438,7 @@ export default function App() {
                 active={enabled && onTradingView && (isWide || tab === "positions")}
               />
             </div>
-            <div className={`min-w-0 md:col-start-1 md:row-start-2 xl:col-span-3 ${panel("positions")}`}>
+            <div className={`min-w-0 md:col-start-1 md:row-start-2 xl:col-span-8 ${panel("positions")}`}>
               <PositionsTable
                 positions={positions.data}
                 currency={account.data?.currency ?? "USD"}
@@ -427,8 +453,8 @@ export default function App() {
                 }
               />
             </div>
-            <div className={`min-w-0 md:col-start-1 md:row-start-3 xl:col-span-3 ${panel("engine")}`}>
-              <div className="flex flex-col gap-4 lg:gap-6">
+            <div className={`min-w-0 md:col-start-1 md:row-start-3 xl:col-span-8 ${panel("engine")}`}>
+              <div className="flex flex-col gap-4 lg:gap-5">
                 <CycleOutcomes status={status.data} />
                 <DecisionJournal
                   journal={decisions.data}
@@ -439,7 +465,7 @@ export default function App() {
               </div>
             </div>
           <div
-            className={`min-w-0 md:col-start-2 md:row-span-2 md:row-start-2 xl:col-span-2 xl:col-start-4 xl:row-span-3 xl:row-start-1 ${panel("news")}`}
+            className={`min-w-0 md:col-start-2 md:row-span-2 md:row-start-2 xl:sticky xl:top-28 xl:col-span-4 xl:col-start-9 xl:row-span-3 xl:row-start-1 ${panel("news")}`}
           >
             <SentimentMonitor sentiment={sentiment.data} lastUpdated={sentiment.lastUpdated} onRefresh={refreshSentiment} />
           </div>

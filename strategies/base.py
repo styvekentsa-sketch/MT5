@@ -33,11 +33,13 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 
 from brokers.base import BaseBroker
-from models.schemas import MarketRegime, SetupStatus, Side, TradingSetup, TradingStyle
+from core.data_quality import assess as assess_data_quality
+from models.schemas import Criterion, MarketRegime, SetupStatus, Side, TradingSetup, TradingStyle
 from risk.calculator import net_reward_risk, protection_margin, target_for_ratio  # noqa: F401 - réexportés
 from risk.risk_manager import calculate_position_size, validate_trade_risk
 from risk.trailing import TrailingStop
-from risk.verifier import verify_order
+from risk.verifier import Verdict, verify_order
+from strategies import explainer
 from utils import alerts
 from utils.logger import get_logger
 
@@ -113,9 +115,36 @@ class BuyPlan:
     notes: tuple[str, ...] = ()
     levels: tuple[tuple[str, float], ...] = ()       # niveaux de prix (reconvertis pour une vente)
     indicators: tuple[tuple[str, float], ...] = ()   # valeurs sans unité de prix (ADX, ratios...)
+    criteria: tuple[Criterion, ...] = ()             # critères codés C1, C2... (libellés avec les mots de WORDS)
 
 
 _STATUS_RANK = {SetupStatus.READY: 0, SetupStatus.WATCHING: 1, SetupStatus.INVALIDATED: 2, SetupStatus.EXPIRED: 3}
+
+# Contrôle qualité : intégrité des bougies (doublons, ordre, prix incohérents) et au moins une bougie par
+# timeframe. Le nombre minimal pour décider est vérifié par chaque stratégie (ses propres seuils).
+QUALITY_MIN_BARS = 1
+
+# Contrôles du vérificateur indépendant -> critères codés (cités dans l'explication)
+VERIFIER_CRITERIA = {
+    "ratio_net": ("V1", "ratio net estimé au-dessus du minimum", "net_reward_risk"),
+    "spread_stop": ("V2", "spread faible devant la distance entrée-stop", "spread_to_sl_pct"),
+    "spread_plafond": ("V3", "spread sous le plafond de l'actif", "spread_points"),
+    "spread_mediane": ("V4", "spread proche de sa médiane des 60 dernières minutes", "median_spread_points"),
+    "perte_journaliere": ("V5", "perte du jour sous la limite", "daily_loss_pct"),
+    "pertes_consecutives": ("V6", "pertes consécutives sous la limite", "losing_streak"),
+    "direction": ("V7", "entrée, stop et objectif dans le bon ordre", None),
+    "distance_broker": ("V8", "distance minimale du broker respectée (stops level)", None),
+}
+
+
+def verifier_criteria(verdict: Verdict) -> list[Criterion]:
+    """Critères V1... issus des contrôles du vérificateur, plus V0 : verdict global (diagnostic broker compris)."""
+    criteria = [Criterion(code=code, label=label, passed=passed,
+                          value=getattr(verdict, field) if field else None)
+                for name, passed in verdict.checks.items() if name in VERIFIER_CRITERIA
+                for code, label, field in [VERIFIER_CRITERIA[name]]]
+    return [*criteria, Criterion(code="V0", label="vérificateur indépendant : toutes les vérifications passées",
+                                 passed=verdict.approved)]
 _MIRRORED_REGIME = {MarketRegime.TREND_UP: MarketRegime.TREND_DOWN, MarketRegime.TREND_DOWN: MarketRegime.TREND_UP}
 
 # Les plans d'achat décrivent leurs motifs avec ces mots ; une vente les remplace par leur symétrique
@@ -190,7 +219,12 @@ class BaseStrategy(ABC):
             notes=[note.format(**WORDS[side]) for note in plan.notes],
             indicators={**{name: round(price(value), 8) for name, value in plan.levels},
                         **{name: round(value, 8) for name, value in plan.indicators}},
+            criteria=[c.model_copy(update={"label": c.label.format(**WORDS[side])}) for c in plan.criteria],
         )
+
+    def quality_needs(self) -> dict[str, int]:
+        """Bougies clôturées minimales par timeframe pour qu'une proposition soit possible."""
+        return {tf: min(QUALITY_MIN_BARS, self.bars) for tf in dict.fromkeys(self.timeframes)}
 
     def expiry(self, now: datetime) -> datetime:
         return now + timedelta(seconds=TIMEFRAME_SECONDS.get(self.timeframes[0], 3600) * self.validity_bars)
@@ -211,8 +245,9 @@ class BaseStrategy(ABC):
         """
         Détection puis, pour un setup prêt : taille de position, contrôle des règles de risque,
         vérificateur indépendant et mémoire des erreurs (`memory` : TradeMemory) ; un setup qui
-        reste prêt est journalisé (trade_decisions.json) et alerté (utils/alerts.py). Le backtest
-        appelle `evaluate` : aucune alerte.
+        reste prêt est journalisé (trade_decisions.json) et alerté (utils/alerts.py). Tout setup est
+        inscrit au journal des setups (SQLite, transitions de statut). Le backtest appelle `evaluate` :
+        ni alerte, ni journal.
         """
         now = now or datetime.now(timezone.utc)
         self.bar_timezone = getattr(broker, "bar_timezone", None)
@@ -222,11 +257,23 @@ class BaseStrategy(ABC):
             log.exception("[%s] Données indisponibles pour la stratégie %s", symbol, self.name)
             return None
         setup = self.evaluate(symbol, data, now, quote, broker, memory=memory)
+        if setup is not None:
+            self.journal(setup, now)
         if setup is not None and setup.status == SetupStatus.READY:
             alerts.setup_validated(setup)
         elif setup is not None and setup.notes and setup.notes[-1].startswith(NEWS_NOTE):
             alerts.security_block("annonce majeure", setup.notes[-1], symbol)
         return setup
+
+    @staticmethod
+    def journal(setup: TradingSetup, now: datetime) -> None:
+        """Journal des setups (SQLite) : suivi, transitions, refus motivés ; jamais bloquant."""
+        from utils.database import get_database
+
+        try:
+            get_database().record_setup(setup, now)
+        except Exception:  # noqa: BLE001 - le journal ne doit jamais empêcher une analyse
+            log.exception("[%s] Journal des setups indisponible", setup.symbol)
 
     def evaluate(self, symbol: str, data: dict[str, pd.DataFrame], now: datetime, quote: Quote | None,
                  broker, memory=None, news=None) -> TradingSetup | None:
@@ -240,15 +287,43 @@ class BaseStrategy(ABC):
         except Exception:  # noqa: BLE001 - une stratégie en erreur ne doit pas arrêter l'analyse des autres
             log.exception("[%s] Stratégie %s en erreur", symbol, self.name)
             return None
-        if setup is None or setup.status != SetupStatus.READY:
+        if setup is None:
+            return None
+        setup = self.finalize(self._decide(setup, symbol, data, now, quote, broker, news))
+        if setup.status == SetupStatus.READY and memory is not None:
+            remembered = self.remember(setup, broker, memory)       # journalise le setup final (explication comprise)
+            if remembered is not setup:                             # bloqué par la mémoire des erreurs
+                setup = self.finalize(remembered)
+        return setup
+
+    def _decide(self, setup: TradingSetup, symbol: str, data: dict[str, pd.DataFrame], now: datetime,
+                quote: Quote | None, broker, news) -> TradingSetup:
+        # Qualité des données (bougies consommées par la stratégie, prix exécutable)
+        quality = assess_data_quality(data, self.quality_needs())   # prix exécutable : vérificateur indépendant
+        setup = setup.model_copy(update={
+            "data_quality": quality.summary,
+            "criteria": [*setup.criteria, Criterion(code="D1", label="données de marché opérationnelles",
+                                                    passed=quality.operational, value=quality.status.value)]})
+        if setup.status != SetupStatus.READY:
             return setup
+        if not quality.operational:
+            return setup.model_copy(update={"status": SetupStatus.INVALIDATED,
+                                            "notes": [*setup.notes, f"qualité des données {quality.summary}"]})
         block = self.news_block(symbol, now, news)
         if block is not None:                              # fenêtre de sécurité : aucune nouvelle proposition
             return setup.model_copy(update={"status": SetupStatus.INVALIDATED,
                                             "notes": [*setup.notes, f"{NEWS_NOTE} : {block.reason}"]})
-        setup = self.size(setup, broker)
-        if setup.status == SetupStatus.READY and memory is not None:
-            setup = self.remember(setup, broker, memory)
+        return self.size(setup, broker)
+
+    @staticmethod
+    def finalize(setup: TradingSetup) -> TradingSetup:
+        """Explication déterministe ; un setup prêt dont l'explication ne correspond pas aux critères est bloqué."""
+        setup = setup.model_copy(update={"explanation": explainer.explain(setup)})
+        failures = explainer.check(setup) if setup.status == SetupStatus.READY else []
+        if failures:
+            setup = setup.model_copy(update={"status": SetupStatus.INVALIDATED,
+                                             "notes": [*setup.notes, *(f"explication : {f}" for f in failures)]})
+            setup = setup.model_copy(update={"explanation": explainer.explain(setup)})
         return setup
 
     @staticmethod
@@ -282,13 +357,16 @@ class BaseStrategy(ABC):
                                                                     "le risque autorisé par position"]})
         check = validate_trade_risk(setup.symbol, setup.side.value, volume, setup.stop_loss, setup.take_profit,
                                     broker=broker)
-        update = {"volume": volume, "risk_amount": check.get("risk_amount") or 0.0,
-                  "risk_pct": check.get("risk_pct") or 0.0}
         notes = list(setup.notes)
         if not check.get("is_approved"):
             notes.append(f"risque : {check.get('reason')}")
         verdict = verify_order(setup.symbol, setup.side.value, setup.entry_price, setup.stop_loss, setup.take_profit,
                                broker, min_ratio=self.min_net_reward_risk)
+        risk_criterion = Criterion(code="R1", label="règles de risque du portefeuille (taille, exposition, limites)",
+                                   passed=bool(check.get("is_approved")))
+        update = {"volume": volume, "risk_amount": check.get("risk_amount") or 0.0,
+                  "risk_pct": check.get("risk_pct") or 0.0,
+                  "criteria": [*setup.criteria, risk_criterion, *verifier_criteria(verdict)]}
         if not verdict.approved:
             notes.append(f"vérificateur indépendant : {verdict.reason}")
         if len(notes) > len(setup.notes):

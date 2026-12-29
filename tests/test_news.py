@@ -141,6 +141,9 @@ def test_engine_blocks_proposals_and_alerts_once(monkeypatch):
 class _ReadyStrategy(BaseStrategy):
     name = "test"
 
+    def quality_needs(self):
+        return {}                        # stratégie factice sans bougies : seule la fenêtre d'annonces est testée
+
     def plan_buy(self, data, quote):
         return BuyPlan(SetupStatus.READY, 1.1000, 1.0980, 1.1070, 3.4, MarketRegime.TREND_UP, "test")
 

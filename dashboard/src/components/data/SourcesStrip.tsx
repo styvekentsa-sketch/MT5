@@ -1,78 +1,123 @@
-import { CalendarDays, Rss, Webhook } from "lucide-react";
+import { CalendarDays, ChevronDown, RefreshCw, Rss, ServerCog, Webhook } from "lucide-react";
+import { useState } from "react";
 import type { FeedKind, FeedSource, FeedStatus } from "../../api/types";
-import { timeAgo } from "../../lib/format";
-import { Skeleton } from "../ui/GlassCard";
+import { formatTime, timeAgo } from "../../lib/format";
+import { GlassCard, Skeleton } from "../ui/GlassCard";
 
-const STATUS: Record<FeedStatus, { label: string; dot: string; text: string }> = {
-  ok: { label: "OK", dot: "bg-emerald-400", text: "text-emerald-300" },
-  error: { label: "Erreur", dot: "bg-rose-500", text: "text-rose-300" },
-  pending: { label: "En attente", dot: "bg-slate-400", text: "text-slate-300" },
-  disabled: { label: "Désactivé", dot: "bg-slate-600", text: "text-slate-500" },
+const STATUS: Record<FeedStatus, { label: string; dot: string; text: string; rank: number }> = {
+  error: { label: "Erreur", dot: "bg-rose-500", text: "text-rose-300", rank: 0 },
+  pending: { label: "En attente", dot: "bg-slate-400", text: "text-slate-300", rank: 1 },
+  ok: { label: "OK", dot: "bg-emerald-400", text: "text-emerald-300", rank: 2 },
+  disabled: { label: "Désactivé", dot: "bg-slate-600", text: "text-slate-500", rank: 3 },
 };
 
 const KIND_ICON: Record<FeedKind, typeof Rss> = { rss: Rss, calendar: CalendarDays, webhook: Webhook };
+const KIND_RANK: Record<FeedKind, number> = { calendar: 0, webhook: 1, rss: 2 };
+// Mobile : liste repliée au-delà de ce nombre (les sources en erreur restent toujours visibles)
+const COLLAPSED_COUNT = 6;
 
-/** État de chaque source lue par le bot : dernière lecture, prochaine lecture, volume, erreur. */
-export function SourcesStrip({ sources }: { sources: FeedSource[] | null }) {
-  if (!sources) {
-    return (
-      <div className="flex gap-3 overflow-hidden">
-        {Array.from({ length: 3 }, (_, i) => (
-          <Skeleton key={i} className="h-24 w-64 shrink-0 rounded-md" />
-        ))}
+interface SourcesStripProps {
+  sources: FeedSource[] | null;
+  lastUpdated: Date | null;
+  onRefresh: () => void;
+}
+
+function SourceRow({ source, className = "" }: { source: FeedSource; className?: string }) {
+  const Icon = KIND_ICON[source.kind];
+  const status = STATUS[source.status];
+  const error = source.status === "error";
+  return (
+    <li
+      className={`flex min-w-0 items-center gap-2.5 border-r border-b border-line px-4 py-2.5 sm:px-5 ${error ? "bg-rose-500/5" : ""} ${className}`}
+      title={[source.url, source.next_fetch ? `prochaine lecture ${timeAgo(source.next_fetch)}` : null, source.detail]
+        .filter(Boolean)
+        .join("\n") || undefined}
+    >
+      <span className={`size-2 shrink-0 rounded-full ${status.dot}`} aria-label={status.label} />
+      <Icon className="size-3.5 shrink-0 text-slate-500" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[13px] font-medium text-slate-200">{source.name}</div>
+        <div className={`truncate font-mono text-[10px] ${error ? "text-rose-300" : "text-slate-500"}`}>
+          {error && source.detail
+            ? source.detail
+            : source.last_fetch
+              ? `lu ${timeAgo(source.last_fetch)}`
+              : "aucune lecture"}
+        </div>
       </div>
-    );
-  }
+      <span className="shrink-0 font-mono text-xs text-slate-300 tabular-nums" title="Éléments lus">
+        {source.items}
+      </span>
+    </li>
+  );
+}
+
+/** Sources lues par le bot : une ligne dense par source, erreurs en tête, synthèse dans le bandeau. */
+export function SourcesStrip({ sources, lastUpdated, onRefresh }: SourcesStripProps) {
+  const [expanded, setExpanded] = useState(false);
+  const sorted = [...(sources ?? [])].sort(
+    (a, b) => STATUS[a.status].rank - STATUS[b.status].rank || KIND_RANK[a.kind] - KIND_RANK[b.kind] || a.name.localeCompare(b.name),
+  );
+  const ok = sorted.filter((s) => s.status === "ok").length;
+  const errors = sorted.filter((s) => s.status === "error").length;
+  const items = sorted.reduce((sum, s) => sum + s.items, 0);
+  const hidden = Math.max(0, sorted.length - Math.max(COLLAPSED_COUNT, errors));
 
   return (
-    <ul
-      className="-mx-4 flex snap-x scroll-px-4 gap-4 overflow-x-auto overscroll-x-contain px-4 pb-1 lg:mx-0 lg:grid lg:scroll-px-0 lg:grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] lg:gap-6 lg:overflow-visible lg:px-0"
-      aria-label="Sources de données"
-    >
-      {sources.map((source) => {
-        const Icon = KIND_ICON[source.kind];
-        const status = STATUS[source.status];
-        return (
-          <li
-            key={`${source.kind}-${source.url ?? source.name}`}
-            className="w-64 shrink-0 snap-start rounded-md border border-line bg-surface p-4 lg:w-auto"
-            title={source.url ?? undefined}
+    <GlassCard
+      title="Sources de données"
+      icon={<ServerCog className="size-4" />}
+      actions={
+        <span className="flex items-center gap-3 text-xs text-slate-400">
+          {sources && (
+            <span className="font-mono tabular-nums">
+              <span className="text-emerald-300">{ok}</span>/{sorted.length} OK
+              {errors > 0 && <span className="text-rose-300"> · {errors} en erreur</span>}
+              <span className="hidden sm:inline"> · {items} éléments</span>
+            </span>
+          )}
+          <span className="hidden sm:inline">{formatTime(lastUpdated)}</span>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="grid size-9 place-items-center rounded-md text-slate-400 hover:bg-line hover:text-slate-100"
+            aria-label="Rafraîchir les sources"
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex min-w-0 items-center gap-2 text-sm font-semibold text-slate-200">
-                <Icon className="size-4 shrink-0 text-sky-400" aria-hidden />
-                <span className="truncate">{source.name}</span>
-              </span>
-              <span className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold ${status.text}`}>
-                <span className={`size-2 rounded-full ${status.dot}`} aria-hidden />
-                {status.label}
-              </span>
-            </div>
-            <dl className="mt-3 grid grid-cols-3 gap-2 text-[11px] text-slate-400">
-              <div>
-                <dt className="text-slate-500">Lu</dt>
-                <dd className="text-slate-300">{timeAgo(source.last_fetch)}</dd>
-              </div>
-              <div>
-                <dt className="text-slate-500">Prochaine</dt>
-                <dd className="text-slate-300">{source.next_fetch ? timeAgo(source.next_fetch) : "—"}</dd>
-              </div>
-              <div>
-                <dt className="text-slate-500">Éléments</dt>
-                <dd className="font-mono text-slate-300 tabular-nums">{source.items}</dd>
-              </div>
-            </dl>
-            {source.detail && (
-              <p
-                className={`mt-2 truncate text-[11px] ${source.status === "error" ? "text-rose-300" : "text-slate-500"}`}
-                title={source.detail}
-              >
-                {source.detail}
-              </p>
-            )}
-          </li>
-        );
-      })}
-    </ul>
+            <RefreshCw className="size-4" />
+          </button>
+        </span>
+      }
+    >
+      {sources === null ? (
+        <div className="grid gap-3 p-4 sm:grid-cols-2 sm:p-5 xl:grid-cols-4">
+          {Array.from({ length: 8 }, (_, i) => (
+            <Skeleton key={i} className="h-9" />
+          ))}
+        </div>
+      ) : (
+        <>
+          {/* filets : bordures droite / bas de chaque ligne, les dernières masquées par la marge négative */}
+          <ul className="-mr-px -mb-px grid sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-5" aria-label="Sources de données">
+            {sorted.map((source, i) => (
+              <SourceRow
+                key={`${source.kind}-${source.url ?? source.name}`}
+                source={source}
+                className={!expanded && i >= sorted.length - hidden ? "max-sm:hidden" : ""}
+              />
+            ))}
+          </ul>
+          {hidden > 0 && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="flex h-10 w-full items-center justify-center gap-1.5 border-t border-line text-xs text-slate-400 hover:bg-surface-2 sm:hidden"
+            >
+              <ChevronDown className={`size-3.5 transition ${expanded ? "rotate-180" : ""}`} aria-hidden />
+              {expanded ? "Réduire" : `Afficher les ${hidden} autres sources`}
+            </button>
+          )}
+        </>
+      )}
+    </GlassCard>
   );
 }

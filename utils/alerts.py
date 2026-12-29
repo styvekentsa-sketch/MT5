@@ -2,7 +2,8 @@
 Alertes métier formatées, envoyées par les canaux du notifieur (console, Telegram, Discord) :
 
   - setup validé (stratégies à setups, mode analyste ou dashboard) ;
-  - trade fermé en perte, avec la conclusion de l'analyse post-mortem ;
+  - trade ouvert (entrée, SL, TP, volume ; simulé en PAPER) ;
+  - trade fermé : gain, ou perte avec la conclusion de l'analyse post-mortem ;
   - blocage de sécurité (kill switch, limites de risque, fenêtre d'annonce majeure).
 
 Chaque fonction `format_*` est pure (titre, message, niveau, clé anti-doublon) ; les fonctions
@@ -76,6 +77,30 @@ def format_loss(event: dict[str, Any]) -> Alert | None:
                  Level.WARNING, f"loss:{trade.get('ticket') or trade.get('id')}")
 
 
+def format_win(event: dict[str, Any]) -> Alert | None:
+    """Trade clos en gain (ou à l'équilibre) ; None pour une perte (cf. format_loss)."""
+    if event.get("outcome") == "loss":
+        return None
+    trade = event["trade"]
+    minutes = (trade.get("duration_seconds") or 0) / 60
+    lines = [f"Ticket #{trade.get('ticket')} · {trade.get('strategy') or trade.get('mode') or '—'} · "
+             f"clôture {trade.get('close_reason', '—')} à {_price(trade.get('close_price'))}",
+             f"Entrée {_price(trade.get('entry_price'))} · durée {minutes:.0f} min"]
+    return Alert(f"Gain · {trade['symbol']} {trade['side']} {trade.get('net_profit', 0):+.2f}", "\n".join(lines),
+                 Level.INFO, f"win:{trade.get('ticket') or trade.get('id')}")
+
+
+def format_opened(result, label: str, reason: str = "") -> Alert:
+    """Position ouverte par le moteur (résultat d'ordre du broker) ; « PAPER » si l'ordre est simulé."""
+    where = "PAPER · simulé" if result.dry_run else "LIVE"
+    lines = [f"{label} · {where} · ticket #{result.ticket}",
+             f"{result.volume:g} lot @ {_price(result.price)} | SL {_price(result.sl)} | TP {_price(result.tp)}"]
+    if reason:
+        lines.append(f"Motif : {reason}")
+    return Alert(f"Trade ouvert · {result.symbol} {result.order_type}", "\n".join(lines), Level.INFO,
+                 f"open:{result.ticket}")
+
+
 def format_block(title: str, reason: str, symbol: str | None = None, critical: bool = False) -> Alert:
     """Blocage de sécurité : limite de risque, kill switch, annonce majeure."""
     where = f" · {symbol}" if symbol else ""
@@ -92,8 +117,12 @@ def setup_validated(setup) -> bool:
 
 
 def trade_closed(event: dict[str, Any]) -> bool:
-    """Alerte uniquement les pertes (déclencheurs de l'analyse post-mortem)."""
-    return send(format_loss(event))
+    """Gain : résultat et durée ; perte : conclusion de l'analyse post-mortem."""
+    return send(format_loss(event) or format_win(event))
+
+
+def trade_opened(result, label: str, reason: str = "") -> bool:
+    return send(format_opened(result, label, reason))
 
 
 def security_block(title: str, reason: str, symbol: str | None = None, critical: bool = False) -> bool:

@@ -138,7 +138,8 @@ def test_unavailable_database_degrades_gracefully(tmp_path):
     assert _webhook(db) is None and db.list_webhooks() == ([], 0)
     assert db.insert_decision({"symbol": "EURUSD", "status": "hold"}) is None
     assert db.upsert_articles([_article()]) == 0 and db.purge_older_than(1) == {
-        "webhooks_log": 0, "market_sentiment": 0, "trade_decisions": 0}
+        "webhooks_log": 0, "market_sentiment": 0, "trade_decisions": 0, "setup_journal": 0, "setup_transitions": 0}
+    assert db.list_setup_journal() == ([], 0) and db.setup_transitions("x") == [] and db.expire_setups() == 0
 
 
 def test_sql_errors_never_raise(isolated_database):

@@ -984,3 +984,63 @@ def test_invalid_h1_settings(field, value):
     from config.settings import settings
     with pytest.raises(ConfigError):
         replace(settings.strategy, **{field: value}).validate()
+
+
+# ----------------------------------------------------------------- rejet de range : enveloppe et surveillance
+
+def test_range_context_falls_back_to_pivot_envelope(monkeypatch):
+    """Détecteur en transition (derniers pivots non alignés) : l'enveloppe des pivots récents valide le range."""
+    import core.regime_detector as rd
+    from strategies.range_rejection import range_context
+
+    df = _range_base().iloc[:252]
+    monkeypatch.setattr(rd, "_range_bounds", lambda pivots, atr_value, close: (None, "bornes non validées (test)"))
+    reading = detect_regime(df)
+    assert reading.regime == MarketRegime.TRANSITION
+    context = range_context(df, reading)
+    assert context is not None
+    low, high, low_contacts, high_contacts = context
+    assert low < float(df["close"].iloc[-1]) < high and high - low >= 2 * reading.atr
+    assert low_contacts >= 2 and high_contacts >= 2
+
+
+def test_range_context_refuses_a_trend():
+    from strategies.range_rejection import range_context
+
+    i = np.arange(260)
+    trend = ohlc(1.10 + 0.0004 * i + 0.002 * np.sin(2 * np.pi * i / 16), seed=3)
+    reading = detect_regime(trend)
+    assert range_context(trend, reading) is None or reading.adx <= 20
+
+
+def _watching_setups():
+    df = _range_base()
+    found = []
+    for end in range(150, len(df)):
+        part = df.iloc[:end]
+        setup, _ = _range_setup(part)
+        if setup is not None and setup.status == SetupStatus.WATCHING:
+            found.append((part, setup))
+    return found
+
+
+def test_range_watching_near_a_bound_with_indicative_levels():
+    found = _watching_setups()
+    assert found, "aucune surveillance sur un range sinusoïdal"
+    for part, setup in found:
+        bound = setup.indicators["borne_basse"]          # niveau du plan d'achat, reconverti tel quel pour une vente
+        assert setup.entry_price == pytest.approx(bound)
+        assert (setup.stop_loss < setup.entry_price < setup.take_profit) if setup.side == Side.BUY else \
+            (setup.take_profit < setup.entry_price < setup.stop_loss)
+        assert setup.net_reward_risk >= 3
+        codes = {c.code: c.passed for c in setup.criteria}
+        assert codes["C1"] and codes["C2"] and not codes["C3"] and not codes["C5"]
+        from strategies import explainer
+        text = explainer.explain(setup)
+        assert "[C3]" not in text and "[C1]" in text and explainer.check(setup.model_copy(update={"explanation": text})) == []
+        assert any("niveaux indicatifs" in n for n in setup.notes)
+
+
+def test_range_watching_sides_are_mirrored():
+    sides = {setup.side for _, setup in _watching_setups()}
+    assert sides == {Side.BUY, Side.SELL}

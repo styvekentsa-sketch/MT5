@@ -28,8 +28,8 @@ function FilterChip({ active, onClick, children }: { active: boolean; onClick: (
       type="button"
       onClick={onClick}
       aria-pressed={active}
-      className={`h-10 shrink-0 rounded-md px-3 text-xs font-semibold transition ${
-        active ? "bg-sky-500/90 text-white" : "border border-line bg-surface-2 text-slate-300 hover:bg-line"
+      className={`h-8 shrink-0 rounded px-3 text-xs font-medium transition pointer-coarse:h-10 ${
+        active ? "bg-surface-2 text-white ring-1 ring-line-strong" : "text-slate-400 hover:text-slate-100"
       }`}
     >
       {children}
@@ -158,16 +158,16 @@ export function FeedLog({ news, calendar, symbols }: FeedLogProps) {
       icon={<ScrollText className="size-4" />}
       actions={<span className="text-xs text-slate-500">{entries.length} entrée(s)</span>}
     >
-      <div className="space-y-2 border-b border-line px-4 py-3 sm:px-5">
-        <div className="-mx-4 flex scroll-px-4 gap-2 overflow-x-auto overscroll-x-contain px-4 sm:mx-0 sm:flex-wrap sm:px-0" role="group" aria-label="Filtrer par symbole">
-          <FilterChip active={symbolFilter === "all"} onClick={() => setSymbolFilter("all")}>Tous les symboles</FilterChip>
+      <div className="flex flex-col gap-2 border-b border-line px-4 py-2 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="-mx-4 flex scroll-px-4 gap-1 overflow-x-auto overscroll-x-contain px-4 sm:mx-0 sm:flex-wrap sm:px-0" role="group" aria-label="Filtrer par symbole">
+          <FilterChip active={symbolFilter === "all"} onClick={() => setSymbolFilter("all")}>Tous</FilterChip>
           {symbols.map((symbol) => (
             <FilterChip key={symbol} active={symbolFilter === symbol} onClick={() => setSymbolFilter(symbol)}>
               {symbol}
             </FilterChip>
           ))}
         </div>
-        <div className="flex gap-2" role="group" aria-label="Filtrer par type">
+        <div className="flex gap-1 lg:border-l lg:border-line lg:pl-3" role="group" aria-label="Filtrer par type">
           <FilterChip active={kindFilter === "all"} onClick={() => setKindFilter("all")}>Tout</FilterChip>
           <FilterChip active={kindFilter === "sentiment"} onClick={() => setKindFilter("sentiment")}>Sentiment</FilterChip>
           <FilterChip active={kindFilter === "economic"} onClick={() => setKindFilter("economic")}>Économique</FilterChip>

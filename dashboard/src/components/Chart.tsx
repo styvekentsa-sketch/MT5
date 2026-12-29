@@ -16,7 +16,7 @@ import {
 } from "lightweight-charts";
 import { Activity, CandlestickChart, LoaderCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, errorMessage, type Connection } from "../api/client";
+import { api, ApiError, canQuery, errorMessage, type Connection } from "../api/client";
 import type { AnalysisSetup, Candle, Indicators, Position } from "../api/types";
 import { formatNumber, formatPrice, signColor } from "../lib/format";
 import { GlassCard } from "./ui/GlassCard";
@@ -271,7 +271,7 @@ export function PriceChart({ connection, symbols, positions, setups = null, onSh
   // Indicateurs (bougies clôturées) : relus à chaque changement de symbole / unité, puis toutes les minutes
   useEffect(() => {
     setIndicators(null);
-    if (!active || !showIndicators || !symbol || !connection.apiKey) return;
+    if (!active || !showIndicators || !symbol || !canQuery(connection)) return;
     const controller = new AbortController();
     const load = () =>
       api
@@ -323,7 +323,7 @@ export function PriceChart({ connection, symbols, positions, setups = null, onSh
 
   // Chargement de l'historique puis mise à jour de la dernière bougie, tant que le graphique est visible
   useEffect(() => {
-    if (!active || !symbol || !connection.apiKey) return;
+    if (!active || !symbol || !canQuery(connection)) return;
     const controller = new AbortController();
     let timer: number | undefined;
     let lastTime = 0;

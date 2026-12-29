@@ -20,6 +20,9 @@ import type {
   RiskLimits,
   Sentiment,
   SetupsReport,
+  SetupJournalPage,
+  SetupStatus,
+  SetupTransition,
   Status,
   WebhookLog,
 } from "./types";
@@ -69,6 +72,14 @@ export function isSameOrigin(baseUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Interrogation possible : clé API saisie, ou API jointe par l'adresse de la page (le serveur du dashboard
+ * peut alors fournir l'accès en lecture seule, DASHBOARD_AUTO_VIEWER ; sinon l'API répond 401).
+ */
+export function canQuery(conn: Connection): boolean {
+  return conn.apiKey !== "" || isSameOrigin(conn.baseUrl);
 }
 
 export const DEFAULT_API_URL =
@@ -206,6 +217,19 @@ export const api = {
   /** Mode analyste : setups des stratégies (analyse complète côté serveur, mise en cache 15 s) */
   setups: (c: Connection, signal?: AbortSignal) =>
     request<SetupsReport>(c, "/api/analysis/setups", { signal, timeoutMs: 60_000 }),
+  /** Journal des setups (refusés compris), du plus récemment vu au plus ancien */
+  setupJournal: (c: Connection, status: SetupStatus | "all", limit: number, signal?: AbortSignal) =>
+    request<SetupJournalPage>(
+      c,
+      `/api/analysis/journal?limit=${limit}${status === "all" ? "" : `&status=${encodeURIComponent(status)}`}`,
+      { signal },
+    ),
+  setupTransitions: (c: Connection, setupId: string, signal?: AbortSignal) =>
+    request<{ setup_id: string; transitions: SetupTransition[] }>(
+      c,
+      `/api/analysis/journal/${encodeURIComponent(setupId)}/transitions`,
+      { signal },
+    ),
   /** Exécute un setup prêt en LIVE (ordre réel au marché, tout est revérifié côté serveur) */
   executeSetup: (c: Connection, setupId: string) =>
     request<ExecuteSetupResult>(c, `/api/analysis/setups/${encodeURIComponent(setupId)}/execute`, {
